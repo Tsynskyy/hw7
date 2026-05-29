@@ -1,0 +1,169 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init/create-databases.sql:/docker-entrypoint-initdb.d/create-databases.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  flyway-auth:
+    image: flyway/flyway:10-alpine
+    command: -url=jdbc:postgresql://postgres:5432/auth_db -user=postgres -password=postgres -connectRetries=20 migrate
+    volumes:
+      - ./services/auth/migrations:/flyway/sql
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  flyway-catalog:
+    image: flyway/flyway:10-alpine
+    command: -url=jdbc:postgresql://postgres:5432/catalog_db -user=postgres -password=postgres -connectRetries=20 migrate
+    volumes:
+      - ./services/catalog/migrations:/flyway/sql
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  flyway-order:
+    image: flyway/flyway:10-alpine
+    command: -url=jdbc:postgresql://postgres:5432/order_db -user=postgres -password=postgres -connectRetries=20 migrate
+    volumes:
+      - ./services/order/migrations:/flyway/sql
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  auth:
+    build: ./services/auth
+    ports:
+      - '3210:3210'
+    environment:
+      PORT: 3210
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: auth_db
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      JWT_ACCESS_SECRET: jwtaccesssecret
+      JWT_REFRESH_SECRET: jwtrefreshsecret
+      JWT_ACCESS_EXPIRES: 15m
+      JWT_REFRESH_EXPIRES: 7d
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3210/health || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      flyway-auth:
+        condition: service_completed_successfully
+
+  catalog:
+    build: ./services/catalog
+    ports:
+      - '3220:3220'
+    environment:
+      PORT: 3220
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: catalog_db
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      JWT_ACCESS_SECRET: jwtaccesssecret
+      INTERNAL_TOKEN: internaltoken
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3220/health || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      flyway-catalog:
+        condition: service_completed_successfully
+
+  order:
+    build: ./services/order
+    ports:
+      - '3230:3230'
+    environment:
+      PORT: 3230
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: order_db
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      JWT_ACCESS_SECRET: jwtaccesssecret
+      INTERNAL_TOKEN: internaltoken
+      CATALOG_URL: http://catalog:3220
+      ORDER_RATE_LIMIT_MINUTES: 0
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3230/health || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      flyway-order:
+        condition: service_completed_successfully
+      catalog:
+        condition: service_healthy
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.15.0
+    environment:
+      DATA_SOURCE_NAME: postgresql://postgres:postgres@postgres:5432/postgres?sslmode=disable
+      PG_EXPORTER_AUTO_DISCOVER_DATABASES: 'true'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    ports:
+      - '9090:9090'
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    depends_on:
+      - auth
+      - catalog
+      - order
+      - postgres-exporter
+      - alertmanager
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+    ports:
+      - '9093:9093'
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+
+  grafana:
+    image: grafana/grafana-oss:11.2.0
+    ports:
+      - '3000:3000'
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: light
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:

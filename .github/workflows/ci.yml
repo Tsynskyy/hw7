@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  unit:
+    name: Build unit tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth, catalog, order]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+
+  integration-e2e-load:
+    name: Integration + E2E + load + SLO metrics
+    runs-on: ubuntu-latest
+    needs: unit
+    env:
+      AUTH_URL: http://localhost:3210
+      CATALOG_URL: http://localhost:3220
+      ORDER_URL: http://localhost:3230
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Build & start
+        run: docker compose up -d --build --wait --wait-timeout 240
+
+      - name: Install test dependencies
+        working-directory: tests
+        run: npm ci
+
+      - name: Integration tests
+        working-directory: tests
+        run: npm run integration
+
+      - name: E2E tests
+        working-directory: tests
+        run: npm run e2e
+
+      - name: Load test
+        run: |
+          docker run --rm --network host \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD/loadtests:/scripts" \
+            -e AUTH_URL=http://localhost:3210 \
+            -e CATALOG_URL=http://localhost:3220 \
+            grafana/k6:latest run /scripts/browse.js
+
+      - name: SLO gate
+        run: |
+          sleep 7  # let Prometheus capture a scrape reflecting the post-load state
+          node monitoring/slo-check.mjs
+        env:
+          PROM_URL: http://localhost:9090
+          REPORT_PATH: slo-report.json
+
+      - name: Upload load test results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: k6-summary
+          path: loadtests/summary.json
+          if-no-files-found: warn
+
+      - name: Upload SLO report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: slo-report
+          path: slo-report.json
+          if-no-files-found: warn
+
+      - name: Dump service logs
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: compose down
+        if: always()
+        run: docker compose down -v

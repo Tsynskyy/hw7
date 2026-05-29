@@ -1,0 +1,16 @@
+{
+  "name": "hw7-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "integration": "vitest run integration",
+    "e2e": "vitest run e2e"
+  },
+  "dependencies": {
+    "pg": "^8.19.0"
+  },
+  "devDependencies": {
+    "vitest": "^2.1.8"
+  }
+}

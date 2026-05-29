@@ -1,0 +1,33 @@
+groups:
+  - name: slo-alerts
+    rules:
+      - alert: TargetDown
+        expr: up{job=~".+-service"} == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Service target down: {{ $labels.job }}'
+          description: '{{ $labels.job }} ({{ $labels.instance }}) has been unreachable for >15s.'
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[1m]))
+            / sum(rate(http_requests_total[1m])) > 0.01
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: 'High 5xx error rate (>1%)'
+          description: 'Server-error ratio is {{ $value | humanizePercentage }} over the last minute (SLO: <1%).'
+
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket[1m]))) > 0.5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'High p95 latency (>500ms)'
+          description: 'p95 request latency is {{ $value }}s over the last minute (SLO: <0.5s).'
